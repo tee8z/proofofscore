@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -17,27 +20,127 @@ env:
   SQLITE_DIR: ${{ github.workspace }}/.sqlite
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: >-
+        ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.changed_files >= 3000
+          || steps.filter.outputs.rust == 'true' }}
+      score_js: >-
+        ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.changed_files >= 3000
+          || steps.filter.outputs.score_js == 'true' }}
+      build_x86_64: >-
+        ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.changed_files >= 3000
+          || steps.filter.outputs.rust == 'true'
+          || steps.filter.outputs.e2e == 'true' }}
+      build_arm64: >-
+        ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.changed_files >= 3000
+          || steps.filter.outputs.server_arm64 == 'true' }}
+      e2e: >-
+        ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.changed_files >= 3000
+          || steps.filter.outputs.rust == 'true'
+          || steps.filter.outputs.e2e == 'true' }}
+      nix: >-
+        ${{ github.event_name != 'pull_request'
+          || github.event.pull_request.changed_files >= 3000
+          || steps.filter.outputs.nix == 'true' }}
+    steps:
+      - name: Check out repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Detect changed paths
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          token: ${{ github.token }}
+          filters: |
+            rust:
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.sqlx/**'
+              - '.github/actions/setup-sqlite/**'
+              - '.github/workflows/ci.yml'
+            server_arm64:
+              - 'crates/server/**'
+              - 'crates/game_engine/**'
+              - 'crates/nostr_signer/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.sqlx/**'
+              - '.github/actions/setup-sqlite/**'
+              - '.github/workflows/ci.yml'
+            score_js:
+              - 'crates/server/src/templates/components/game_canvas.js'
+              - 'scripts/test-score-submission.cjs'
+              - '.github/workflows/ci.yml'
+            e2e:
+              - 'e2e/**'
+              - 'playwright.config.ts'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'config/test.toml'
+              - '.github/actions/setup-sqlite/**'
+              - '.github/workflows/ci.yml'
+            nix:
+              - 'flake.nix'
+              - 'flake.lock'
+              - 'nix/**'
+              - 'nixos/**'
+              - 'crates/**'
+              - '.sqlx/**'
+              - 'crates/server/.sqlx/**'
+              - 'crates/server/migrations/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+
   # Format check (fast, no deps needed)
   fmt:
     name: Format
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.score_js == 'true'
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.rust == 'true'
         with:
           components: rustfmt
 
-      - run: cargo fmt --all -- --check
+      - if: needs.changes.outputs.rust == 'true'
+        run: cargo fmt --all -- --check
+
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.score_js == 'true'
         with:
           node-version: 20
-      - run: node scripts/test-score-submission.cjs
+
+      - if: needs.changes.outputs.score_js == 'true'
+        run: node scripts/test-score-submission.cjs
 
   # Unused dependency check
   machete:
     name: Machete
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -54,6 +157,8 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -74,6 +179,8 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -92,6 +199,8 @@ jobs:
   build-x86_64:
     name: Build (x86_64)
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.build_x86_64 == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -156,6 +265,8 @@ jobs:
   build-arm64:
     name: Build (ARM64)
     runs-on: ubuntu-24.04-arm
+    needs: [changes]
+    if: needs.changes.outputs.build_arm64 == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -191,7 +302,8 @@ jobs:
     name: E2E Tests
     # Playwright cannot install Chromium on ubuntu-latest (26.04) yet.
     runs-on: ubuntu-24.04
-    needs: [build-x86_64]
+    needs: [changes, build-x86_64]
+    if: needs.changes.outputs.e2e == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -242,6 +354,8 @@ jobs:
   nix-check:
     name: Nix Check
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.nix == 'true'
     steps:
       - uses: actions/checkout@v4
 
